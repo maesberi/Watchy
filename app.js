@@ -67,8 +67,51 @@ function countSeen(item){
 function autoComplete(item){
   if(!item.totalEps || item.totalEps === 0) return;
   const seen = countSeen(item);
-  if(seen >= item.totalEps) item.status = 'watched';
+  if(seen >= item.totalEps && !hasFutureEps(item)) item.status = 'watched';
   else if(seen > 0 && item.status === 'watched') item.status = 'watching';
+}
+
+/* ── Episodios futuros / completar serie ── */
+function hasFutureEps(item){
+  const sd = seaCache[item.tmdbId];
+  if(!sd) return false;
+  return Object.values(sd).some(eps => eps.some(e => airStatus(e.air_date) === 'future'));
+}
+function markAiredSeen(item){
+  const sd = seaCache[item.tmdbId];
+  if(!sd) return;
+  item.seasons ??= {};
+  Object.entries(sd).forEach(([s, eps]) => {
+    item.seasons[s] ??= {};
+    eps.forEach(e => { if(airStatus(e.air_date) !== 'future') item.seasons[s][e.episode_number] = true; });
+  });
+  item.watchedEps = countSeen(item);
+}
+async function setStatus(item, status){
+  if(item.type === 'series' && status === 'watched'){
+    if(!seaCache[item.tmdbId]) await fetchAllSeasons(item.tmdbId, item.id);
+    markAiredSeen(item);
+    if(hasFutureEps(item)){
+      item.status = 'watching';
+      showToast('📺 Quedan episodios por salir: sigue en Viendo');
+      return;
+    }
+  }
+  item.status = status;
+}
+
+/* Temporada que se está viendo: la primera con episodios emitidos sin ver; si está al día, la última emitida */
+function currentSeasonFor(item, sd){
+  const nums = Object.keys(sd).map(Number).sort((a,b) => a-b);
+  const seen = item.seasons || {};
+  let lastAired = null;
+  for(const n of nums){
+    const aired = (sd[n] || []).filter(e => airStatus(e.air_date) !== 'future');
+    if(!aired.length) continue;
+    lastAired = n;
+    if(aired.some(e => !seen[n]?.[e.episode_number])) return n;
+  }
+  return lastAired ?? nums[0];
 }
 
 /* ── RENDER ── */
@@ -291,10 +334,10 @@ function movieCardHTML(item){
   </div>`;
 }
 
-function toggleWatched(id){
+async function toggleWatched(id){
   const item = lib[id];
   if(!item) return;
-  item.status = item.status === 'watched' ? 'watching' : 'watched';
+  await setStatus(item, item.status === 'watched' ? 'watching' : 'watched');
   save(); render();
 }
 
@@ -440,8 +483,10 @@ async function openDetail(id){
   if(!item) return;
   detailSnap = JSON.stringify(item);
   dSeason = item.currentSeason || 1;
+  dSeasonAuto = true;
   buildDetailUI();
   document.getElementById('ov-detail').style.display = 'flex';
+  centerSeasonTab();
   // Cargar datos en paralelo
   const loads = [];
   if(item.type === 'series' && !seaCache[item.tmdbId])
@@ -503,6 +548,11 @@ function buildDetailUI(){
       ${castSection}
       ${epSection}
     </div>`;
+  centerSeasonTab();
+}
+function centerSeasonTab(){
+  const tab = document.querySelector('.sea-tab.active'), bar = tab?.parentElement;
+  if(bar) bar.scrollLeft += tab.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth - tab.offsetWidth) / 2;
 }
 
 function buildCastSection(tmdbId){
@@ -527,6 +577,7 @@ function buildEpSection(item){
   if(!sd) return `<div class="dsec">Episodios</div><div class="ep-loading"><div class="spinner"></div></div>`;
   const seasons = Object.keys(sd).map(Number).sort((a,b)=>a-b);
   if(!seasons.length) return '';
+  if(dSeasonAuto){ dSeason = currentSeasonFor(item, sd); dSeasonAuto = false; }
   if(!seasons.includes(dSeason)) dSeason = seasons[0];
 
   const tabs = seasons.map(s =>
@@ -536,7 +587,8 @@ function buildEpSection(item){
   const eps = sd[dSeason] || [];
   const seenMap = item.seasons?.[dSeason] || {};
   const seenCount = Object.values(seenMap).filter(Boolean).length;
-  const allSeen = seenCount === eps.length && eps.length > 0;
+  const aired = eps.filter(e => airStatus(e.air_date) !== 'future');
+  const allSeen = aired.length > 0 && aired.every(e => seenMap[e.episode_number]);
 
   const rows = eps.map(ep => {
     const seen = !!seenMap[ep.episode_number];
@@ -563,7 +615,8 @@ function buildEpSection(item){
     <div class="ep-list">${rows}</div>`;
 }
 
-function dSwitchSeason(s){ dSeason = s; buildDetailUI(); }
+let dSeasonAuto = false;
+function dSwitchSeason(s){ dSeason = s; dSeasonAuto = false; buildDetailUI(); }
 
 function dToggleEp(season, epNum){
   const item = lib[detailId];
@@ -584,15 +637,17 @@ function dMarkAll(season, seen){
   if(!item.seasons) item.seasons = {};
   if(!item.seasons[season]) item.seasons[season] = {};
   (seaCache[item.tmdbId]?.[season]||[]).forEach(ep => {
-    item.seasons[season][ep.episode_number] = seen;
+    if(airStatus(ep.air_date) !== 'future') item.seasons[season][ep.episode_number] = seen;
   });
   item.watchedEps = countSeen(item);
   autoComplete(item);
   save(); buildDetailUI();
 }
 
-function dSetStatus(s){
-  lib[detailId].status = s;
+async function dSetStatus(s){
+  const item = lib[detailId];
+  if(!item) return;
+  await setStatus(item, s);
   save(); buildDetailUI();
 }
 
