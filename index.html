@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Watchy</title>
-<link href="https://fonts.googleapis.com/css2?family=Wendy+One&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Wendy+One&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -46,6 +46,7 @@
     <div class="type-toggle">
       <div class="tbtn active" id="stype-series" data-action="stype" data-value="series">Series</div>
       <div class="tbtn" id="stype-movies" data-action="stype" data-value="movies">Películas</div>
+      <div class="tbtn" id="stype-person" data-action="stype" data-value="person">Actor</div>
     </div>
     <div class="sinput-wrap">
       <input class="sinput" id="sinput" placeholder="Busca por nombre…" oninput="onSInput()" autocomplete="off">
@@ -72,6 +73,7 @@
     </div>
     <!-- Stats -->
     <div class="bk-stats" id="bk-stats"></div>
+    <div class="bk-version" id="bk-version"></div>
     <!-- Opciones -->
     <div class="bk-item" data-action="export">
       <div class="bk-icon bk-icon-export">📤</div>

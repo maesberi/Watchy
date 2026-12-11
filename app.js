@@ -1,6 +1,7 @@
 const KEY = '0b04475e20dc2f8dec2a38959950ab31';
 const API = 'https://api.themoviedb.org/3';
 const IMG = 'https://image.tmdb.org/t/p/';
+const APP_VERSION = '2.0.0';
 const TODAY = new Date(); TODAY.setHours(0,0,0,0);
 
 /* ── HELPERS ── */
@@ -17,6 +18,7 @@ async function tmdb(path, extra = ''){
   if(!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
+const mapCast = (cast = []) => cast.map(c => ({ id: c.id, name: c.name, character: c.character || c.known_for_department || '', photo: c.profile_path || null }));
 const mapEpisodes = (eps = []) => eps.map(({episode_number, name, air_date}) => ({episode_number, name, air_date}));
 const escHTML = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
@@ -67,7 +69,7 @@ function countSeen(item){
 function autoComplete(item){
   if(!item.totalEps || item.totalEps === 0) return;
   const seen = countSeen(item);
-  if(seen >= item.totalEps && !hasFutureEps(item)) item.status = 'watched';
+  if(item.totalEps > 0 && seen >= item.totalEps && !hasFutureEps(item)) item.status = 'watched';
   else if(seen > 0 && item.status === 'watched') item.status = 'watching';
 }
 
@@ -182,6 +184,10 @@ const ACTIONS = {
   'd-season': d => dSwitchSeason(+d.value),
   'd-ep': d => dToggleEp(+d.season, +d.ep),
   'd-markall': d => dMarkAll(+d.season, d.value === 'true'),
+  'open-person': d => {
+    const p = searchResults[d.id];
+    if(p) openActor(p.id, p.name, p.profile_path || '', '');
+  },
   'open-lib': d => { closeSearch(); openDetail(d.id); },
   'add-result': d => {
     const it = searchResults[d.id];
@@ -381,6 +387,8 @@ function setSType(t){
   stype = t;
   document.getElementById('stype-series').classList.toggle('active', t==='series');
   document.getElementById('stype-movies').classList.toggle('active', t==='movies');
+  document.getElementById('stype-person').classList.toggle('active', t==='person');
+  document.getElementById('sinput').placeholder = t === 'person' ? 'Busca un actor o actriz…' : 'Busca por nombre…';
   const q = document.getElementById('sinput').value.trim();
   if(q.length > 1) doSearch(q);
 }
@@ -394,14 +402,28 @@ const searchResults = {}; // resultados de la última búsqueda, por clave
 async function doSearch(q){
   const el = document.getElementById('rlist');
   el.innerHTML = '<div class="loading"><div class="spinner"></div><br>Buscando…</div>';
-  const ep = stype === 'series' ? 'tv' : 'movie';
+  const ep = stype === 'series' ? 'tv' : stype === 'person' ? 'person' : 'movie';
   try{
     const d = await tmdb(`/search/${ep}`, `&query=${encodeURIComponent(q)}`);
     if(!d.results?.length){ el.innerHTML=`<div class="nores">Sin resultados para "${escHTML(q)}"</div>`; return; }
     const shown = d.results.slice(0,12);
     shown.forEach(it => { searchResults[`${stype}-${it.id}`] = it; });
-    el.innerHTML = shown.map(resHTML).join('');
+    el.innerHTML = shown.map(stype === 'person' ? personHTML : resHTML).join('');
   }catch(e){ console.error('doSearch:', e); el.innerHTML='<div class="nores">Error de conexión</div>'; }
+}
+function personHTML(p){
+  const photo = p.profile_path
+    ? `<img class="rposter" src="${IMG}w92${p.profile_path}" alt="" loading="lazy">`
+    : `<div class="rph">👤</div>`;
+  const known = (p.known_for || []).map(k => k.title || k.name).filter(Boolean).slice(0, 3).join(', ');
+  return `<div class="ritem">
+    ${photo}
+    <div class="rinfo">
+      <div class="rtitle">${escHTML(p.name)}</div>
+      <div class="rmeta">${escHTML(known || 'Actor / actriz')}</div>
+    </div>
+    <button class="radd" data-action="open-person" data-id="person-${p.id}">🎭 Filmografía</button>
+  </div>`;
 }
 function resHTML(item){
   const title = item.title || item.name || '?';
@@ -481,7 +503,7 @@ async function openDetail(id){
   detailId = id;
   const item = lib[id];
   if(!item) return;
-  detailSnap = JSON.stringify(item);
+  detailSnap = userState(item);
   dSeason = item.currentSeason || 1;
   dSeasonAuto = true;
   buildDetailUI();
@@ -511,7 +533,6 @@ function buildDetailUI(){
   const vote = item.vote ? `★${item.vote.toFixed(1)}` : '';
   const releaseLabel = item.releaseDate ? ` · 📅 ${fmtDate(item.releaseDate)}` : (item.year ? ` · ${item.year}` : '');
   const meta = [item.type==='series'?'Serie':'Película', vote].filter(Boolean).join(' · ') + releaseLabel;
-  const ov = item.overview ? `<p class="dov">${escHTML(item.overview)}</p>` : '';
 
   // 2 status buttons
   const opts = item.type === 'series'
@@ -542,7 +563,6 @@ function buildDetailUI(){
           <div class="dmeta">${meta}</div>
         </div>
       </div>
-      ${ov}
       <div class="dsec">Estado</div>
       <div class="d-status-row" id="d-strow">${stRow}</div>
       ${castSection}
@@ -651,14 +671,17 @@ async function dSetStatus(s){
   save(); buildDetailUI();
 }
 
-let detailSnap = null; // copia del título al abrir el detalle
+let detailSnap = null; // lo que el usuario puede cambiar, al abrir el detalle
+const userState = it => JSON.stringify({ status: it.status, seasons: it.seasons, watchedEps: it.watchedEps, currentSeason: it.currentSeason, currentEpisode: it.currentEpisode });
 function tryCloseDetail(){
   const item = lib[detailId];
-  if(item && detailSnap && JSON.stringify(item) !== detailSnap){
+  if(item && detailSnap && userState(item) !== detailSnap){
     if(confirm('¿Guardar los cambios?\n\nAceptar = guardar\nCancelar = descartar')){
       save();
     } else {
-      lib[detailId] = JSON.parse(detailSnap);
+      const old = JSON.parse(detailSnap);
+      item.status = old.status; item.seasons = old.seasons || {}; item.watchedEps = old.watchedEps || 0;
+      item.currentSeason = old.currentSeason; item.currentEpisode = old.currentEpisode;
       save();
     }
   }
@@ -668,60 +691,63 @@ function dRemove(){
   if(confirm('¿Eliminar de tu lista?')){ delete lib[detailId]; save(); closeDetail(); }
 }
 
+/* Núcleo de actualización (reparto + temporadas). Devuelve true si hay episodios nuevos */
+async function refreshItemData(item){
+  const id = item.tmdbId;
+  const prevTotal = item.totalEps || 0;
+  try{ castCache[id] = mapCast((await tmdb(`/tv/${id}/credits`)).cast); }
+  catch(e){ console.error('Reparto:', e); }
+  const d = await tmdb(`/tv/${id}`);
+  item.numSeasons = d.number_of_seasons || item.numSeasons || 1;
+  item.totalEps = d.number_of_episodes || item.totalEps || 0;
+  const old = seaCache[id] || {}, fresh = {};
+  await Promise.all(Array.from({length: item.numSeasons}, (_, i) => i + 1).map(async n => {
+    try{ fresh[n] = mapEpisodes((await tmdb(`/tv/${id}/season/${n}`)).episodes); }
+    catch(e){ if(old[n]) fresh[n] = old[n]; }
+  }));
+  seaCache[id] = fresh;
+  item.updatedAt = Date.now();
+  const grew = prevTotal > 0 && item.totalEps > prevTotal;
+  if(item.status === 'watched' && grew) item.status = 'watching';
+  else if(item.status === 'watching') autoComplete(item);
+  return grew;
+}
+
 async function refreshSerie(){
   const item = lib[detailId];
   if(!item) return;
-  const tmdbId = item.tmdbId;
-  const type = item.type;
   showToast('🔄 Actualizando...');
   try{
-    // Actualizar reparto — borrar de memoria y localStorage
-    delete castCache[tmdbId];
-    saveCast();
-    const ep = type === 'series' ? 'tv' : 'movie';
-    {
-      const cd = await tmdb(`/${ep}/${tmdbId}/credits`);
-      castCache[tmdbId] = (cd.cast || []).map(c=>({
-        id: c.id,
-        name: c.name,
-        character: c.character || c.known_for_department || '',
-        photo: c.profile_path || null
-      }));
-      saveCast();
-    }
-
-    // Actualizar episodios (solo series)
-    if(type === 'series'){
-      const r = await fetch(`${API}/tv/${tmdbId}?api_key=${KEY}&language=es-ES`);
-      if(!r.ok) throw new Error('HTTP ' + r.status);
-      const d = await r.json();
-      if(!d || !d.id) throw new Error('Sin datos de serie');
-      item.numSeasons = d.number_of_seasons || item.numSeasons || 1;
-      seaCache[tmdbId] = {};
-      for(let s = 1; s <= item.numSeasons; s++){
-        try{
-          await new Promise(r => setTimeout(r, 300));
-          const sr = await fetch(`${API}/tv/${tmdbId}/season/${s}?api_key=${KEY}&language=es-ES`);
-          if(!sr.ok) continue;
-          const sd = await sr.json();
-          if(sd && sd.episodes){
-            seaCache[tmdbId][s] = sd.episodes.map(e=>({
-              episode_number: e.episode_number,
-              name: e.name,
-              air_date: e.air_date
-            }));
-          }
-        }catch(e){ continue; }
-      }
-      saveSea();
-    }
-
-    save();
+    await refreshItemData(item);
+    save(); saveSea(); saveCast();
     showToast('✅ Serie actualizada');
     buildDetailUI();
   }catch(e){
     showToast('❌ Error: ' + e.message);
   }
+}
+
+/* Al abrir la app: actualizar series cuyo dato esté viejo (viendo: 6 h, completas: 3 días) */
+const REFRESH_WATCHING = 6 * 3600e3, REFRESH_WATCHED = 3 * 24 * 3600e3;
+async function autoRefresh(){
+  if(navigator.onLine === false) return;
+  const now = Date.now();
+  const due = Object.values(lib)
+    .filter(i => i.type === 'series' && (!seaCache[i.tmdbId] || now - (i.updatedAt || 0) > (i.status === 'watched' ? REFRESH_WATCHED : REFRESH_WATCHING)))
+    .sort((a, b) => (a.status === 'watched') - (b.status === 'watched'));
+  if(!due.length) return;
+  showToast(`🔄 Actualizando ${due.length} serie${due.length > 1 ? 's' : ''}…`);
+  let news = 0, fails = 0, next = 0;
+  const worker = async () => {
+    while(next < due.length){
+      const it = due[next++];
+      try{ if(await refreshItemData(it)) news++; }
+      catch(e){ fails++; console.error('Auto-actualizar:', it.title, e); }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  save(); saveSea(); saveCast(); render();
+  showToast(news ? `📺 ${news} serie${news > 1 ? 's' : ''} con episodios nuevos` : fails ? '⚠️ Algunas series no se pudieron actualizar' : '✅ Series al día');
 }
 
 function closeDetail(){
@@ -926,6 +952,7 @@ function openBackup(){
       <div class="bk-stat-num">${seriesVistas+pelisVistas}</div>
       <div class="bk-stat-label">Completos</div>
     </div>`;
+  document.getElementById('bk-version').textContent = `Watchy v${APP_VERSION}`;
   document.getElementById('ov-backup').style.display = 'flex';
 }
 
@@ -944,25 +971,19 @@ async function exportJSON(){
   const dateStr = new Date().toLocaleDateString('es-ES').replace(/\//g,'-');
   const fileName = `watchy-respaldo-${dateStr}.json`;
 
-  // 1️⃣ Capacitor Filesystem (APK nativa)
-  if(window.Capacitor && window.Capacitor.isNativePlatform()){
-    const { Filesystem, Directory } = window.Capacitor.Plugins;
-    const base64 = btoa(unescape(encodeURIComponent(json)));
+  // 1️⃣ APK (Capacitor): guardar en caché y abrir el menú Compartir (Drive, Archivos, WhatsApp...)
+  if(window.Capacitor?.isNativePlatform?.()){
     try{
-      await Filesystem.writeFile({ path: fileName, data: base64, directory: Directory.ExternalStorage, recursive: true });
-      showToast('✅ Respaldo en Descargas');
-      return;
-    }catch(e1){}
-    try{
-      await Filesystem.writeFile({ path: fileName, data: base64, directory: Directory.Documents, recursive: true });
-      showToast('✅ Respaldo en Documentos');
-      return;
-    }catch(e2){}
-    try{
-      await Filesystem.writeFile({ path: fileName, data: base64, directory: Directory.Cache, recursive: true });
-      showToast('✅ Respaldo guardado (busca en Gestor → watchy)');
-      return;
-    }catch(e3){}
+      const { Filesystem, Share } = window.Capacitor.Plugins;
+      await Filesystem.writeFile({ path: fileName, data: json, directory: 'CACHE', encoding: 'utf8' });
+      const { uri } = await Filesystem.getUri({ path: fileName, directory: 'CACHE' });
+      await Share.share({ title: 'Watchy — Respaldo', url: uri, dialogTitle: 'Guardar respaldo' });
+    }catch(e){
+      if(/cancel/i.test(String(e?.message || e))) return;
+      console.error('Exportar (APK):', e);
+      showToast('❌ No se pudo exportar el respaldo');
+    }
+    return;
   }
 
   // 2️⃣ Web Share API (Chrome móvil)
@@ -1026,12 +1047,5 @@ function showToast(msg){
 }
 
 /* ── INIT ── */
-async function initFetch(){
-  const series = Object.values(lib).filter(i => i.type === 'series');
-  for(const item of series){
-    if(!seaCache[item.tmdbId]) await fetchAllSeasons(item.tmdbId, item.id);
-  }
-}
-
 render();
-initFetch();
+autoRefresh();
